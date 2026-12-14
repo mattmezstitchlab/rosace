@@ -176,6 +176,10 @@ html[data-mode="nuit"] .importer-resume .is-attention { color: #e8a94c; }
 .importer-photo-nom { color: var(--encre-3); font-size: 12.5px; }
 .importer-photo-options { gap: 14px 22px; }
 .importer-photo-options .importer-curseur { min-width: 220px; }
+.importer-photo-groupe { display: flex; flex: 1 1 100%; flex-wrap: wrap; align-items: center; gap: 10px; }
+.importer-photo-avance { flex: 1 1 100%; margin-top: 4px; padding-top: 10px; border-top: 1px solid var(--trait); }
+.importer-photo-avance summary { cursor: pointer; color: var(--encre-2); font-size: 12.5px; font-weight: 600; }
+.importer-photo-avance > div { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 22px; margin-top: 8px; }
 .importer-case { display: inline-flex; align-items: center; gap: 8px; color: var(--encre-2); font-size: 13px; }
 .importer-case input { width: 16px; height: 16px; accent-color: var(--encre); }
 .importer-photo-resultat { margin-top: 16px; }

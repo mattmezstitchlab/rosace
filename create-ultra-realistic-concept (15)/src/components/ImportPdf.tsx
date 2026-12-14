@@ -14,7 +14,7 @@ import { readVectorChart, type VectorResult } from "../lib/import-pdf/pdfVector"
 import { paintPattern } from "../lib/paint";
 import { readRosaceWorksheet, type WorksheetReading } from "../lib/import-pdf/worksheet";
 import { textGrid, unsupportedChars, TEXT_MAX_CHARS } from "../lib/text";
-import { PHOTO_LIMITS, photoGrid, type PhotoResult } from "../lib/import-photo";
+import { PHOTO_LIMITS, photoGrid, prepareSource, type PhotoFormat, type PhotoOptions, type PhotoResult } from "../lib/import-photo";
 import { DEFAULT_CONFIG, type RosaceConfig } from "../lib/rosace";
 import { fromImport, type ImportLosses, type ImportedGrid, type StitchWork } from "../lib/work";
 import { prefersReducedMotion, useRosaceApi } from "../state/rosace-store";
@@ -122,18 +122,31 @@ function TextMaker({ onUse }: { onUse: (work: StitchWork) => void }) {
 
 
 /**
- * Import photo : l'image devient une grille de croix. Le moteur (`photoGrid`) trie les fils DMC,
- * nettoie les confettis et rend un rapport de couleurs où chaque teinte d'écran est annoncée
- * pour ce qu'elle est : une valeur sRGB, pas le fil.
+ * Import photo : l'image devient une grille de croix. Le moteur (`photoGrid`) prépare l'image
+ * (rotation, miroir, cadrage, lumière, retrait de fond), trie les fils DMC, nettoie les confettis
+ * et rend un rapport de couleurs où chaque teinte d'écran est annoncée pour ce qu'elle est :
+ * une valeur sRGB, pas le fil.
  */
 function PhotoMaker({ onUse }: { onUse: (work: StitchWork) => void }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const previewRef = useRef<HTMLCanvasElement>(null);
-  const [source, setSource] = useState<{ name: string; data: Uint8ClampedArray; w: number; h: number; url: string } | null>(null);
+  const sourceRef = useRef<HTMLCanvasElement>(null);
+  const [source, setSource] = useState<{ name: string; data: Uint8ClampedArray; w: number; h: number } | null>(null);
   const [width, setWidth] = useState(80);
   const [colors, setColors] = useState(12);
   const [dropWhite, setDropWhite] = useState(true);
   const [confetti, setConfetti] = useState(2);
+  const [format, setFormat] = useState<PhotoFormat>("full");
+  const [rotate, setRotate] = useState(0);
+  const [mirror, setMirror] = useState(false);
+  const [offsetX, setOffsetX] = useState(0);
+  const [offsetY, setOffsetY] = useState(0);
+  const [removeBg, setRemoveBg] = useState(false);
+  const [tolerance, setTolerance] = useState(15);
+  const [contrast, setContrast] = useState(100);
+  const [brightness, setBrightness] = useState(0);
+  const [saturation, setSaturation] = useState(100);
+  const [dither, setDither] = useState(false);
   const [error, setError] = useState("");
   const [showRgb, setShowRgb] = useState(false);
 
@@ -153,14 +166,18 @@ function PhotoMaker({ onUse }: { onUse: (work: StitchWork) => void }) {
       if (!context) throw new Error("Canvas indisponible.");
       context.drawImage(bitmap, 0, 0, w, h);
       bitmap.close();
-      if (source) URL.revokeObjectURL(source.url);
-      setSource({ name: file.name, data: context.getImageData(0, 0, w, h).data, w, h, url: URL.createObjectURL(file) });
+      setSource({ name: file.name, data: context.getImageData(0, 0, w, h).data, w, h });
     } catch (cause) {
       setError(`Image illisible : ${cause instanceof Error ? cause.message : String(cause)}`);
     }
   };
 
-  const result = useMemo<PhotoResult | { error: string } | null>(() => (source ? photoGrid(source.data, source.w, source.h, { width, maxColors: colors, dropWhite, confetti, file: source.name }) : null), [source, width, colors, dropWhite, confetti]);
+  const options = useMemo<PhotoOptions>(() => ({
+    width, maxColors: colors, dropWhite, confetti, file: source?.name ?? "",
+    contrast, brightness, saturation, dither, removeBg, tolerance, rotate, mirror, format, offsetX, offsetY,
+  }), [width, colors, dropWhite, confetti, source, contrast, brightness, saturation, dither, removeBg, tolerance, rotate, mirror, format, offsetX, offsetY]);
+  const result = useMemo<PhotoResult | { error: string } | null>(() => (source ? photoGrid(source.data, source.w, source.h, options) : null), [source, options]);
+  const preparedSource = useMemo(() => (source ? prepareSource(source.data, source.w, source.h, options) : null), [source, options]);
   const outcome = useMemo(() => (result && !("error" in result) ? fromImport(result.grid) : null), [result]);
   const work = outcome?.ok ? outcome.work : null;
   useEffect(() => {
@@ -168,7 +185,17 @@ function PhotoMaker({ onUse }: { onUse: (work: StitchWork) => void }) {
     if (!canvas || !work) return;
     paintPattern(canvas, work, "color", Math.min(1400, Math.max(500, Math.max(work.width, work.height) * 8)));
   }, [work]);
+  useEffect(() => {
+    const canvas = sourceRef.current;
+    if (!canvas || !preparedSource || "error" in preparedSource) return;
+    canvas.width = preparedSource.width;
+    canvas.height = preparedSource.height;
+    canvas.getContext("2d")?.putImageData(new ImageData(preparedSource.data, preparedSource.width, preparedSource.height), 0, 0);
+  }, [preparedSource]);
   const failure = error || (result && "error" in result ? result.error : outcome && !outcome.ok ? outcome.error : "");
+  const rotated = rotate % 2 === 1;
+  const wide = source ? (rotated ? source.h > source.w : source.w > source.h) : false;
+  const tall = source ? (rotated ? source.w > source.h : source.h > source.w) : false;
 
   return (
     <div className="importer-texte-atelier importer-photo">
@@ -185,19 +212,48 @@ function PhotoMaker({ onUse }: { onUse: (work: StitchWork) => void }) {
           <label className="importer-curseur">Fils au maximum : {colors}<input type="range" min={PHOTO_LIMITS.colors.min} max={PHOTO_LIMITS.colors.max} value={colors} onChange={(event) => setColors(Number(event.target.value))} /></label>
           <label className="importer-case"><input type="checkbox" checked={dropWhite} onChange={(event) => setDropWhite(event.target.checked)} /> Laisser la toile nue sous le blanc</label>
           <label className="importer-curseur">Nettoyage des confettis : {confetti === 0 ? "aucun" : `${confetti} passe${confetti > 1 ? "s" : ""}`}<input type="range" min={PHOTO_LIMITS.confetti.min} max={PHOTO_LIMITS.confetti.max} value={confetti} onChange={(event) => setConfetti(Number(event.target.value))} /></label>
+          <div className="importer-photo-groupe">
+            <div className="importer-segments" role="group" aria-label="Format de la grille">
+              <button type="button" aria-pressed={format === "full"} onClick={() => setFormat("full")}>Entier</button>
+              <button type="button" aria-pressed={format === "square"} onClick={() => setFormat("square")}>Carré</button>
+              <button type="button" aria-pressed={format === "round"} onClick={() => setFormat("round")}>Rond</button>
+            </div>
+            <div className="importer-segments" role="group" aria-label="Orientation">
+              <button type="button" onClick={() => { setRotate((rotate + 1) % 4); setOffsetX(0); setOffsetY(0); }}>Pivoter 90° · actuel {rotate * 90}°</button>
+              <button type="button" aria-pressed={mirror} onClick={() => setMirror(!mirror)}>Miroir</button>
+            </div>
+          </div>
+          {format !== "full" && (wide || tall) && (
+            <label className="importer-curseur">Décalage du cadrage : {wide ? offsetX : offsetY}
+              <input type="range" min={-100} max={100} value={wide ? offsetX : offsetY}
+                onChange={(event) => (wide ? setOffsetX : setOffsetY)(Number(event.target.value))} />
+            </label>
+          )}
+          <label className="importer-case"><input type="checkbox" checked={removeBg} onChange={(event) => setRemoveBg(event.target.checked)} /> Retirer le fond uni</label>
+          {removeBg && <label className="importer-curseur">Tolérance du fond : {tolerance}<input type="range" min={PHOTO_LIMITS.tolerance.min} max={PHOTO_LIMITS.tolerance.max} value={tolerance} onChange={(event) => setTolerance(Number(event.target.value))} /></label>}
+          <details className="importer-photo-avance">
+            <summary>Réglages de lumière et de couleur</summary>
+            <div>
+              <label className="importer-curseur">Contraste : {contrast} %<input type="range" min={PHOTO_LIMITS.contrast.min} max={PHOTO_LIMITS.contrast.max} value={contrast} onChange={(event) => setContrast(Number(event.target.value))} /></label>
+              <label className="importer-curseur">Luminosité : {brightness > 0 ? `+${brightness}` : brightness} %<input type="range" min={PHOTO_LIMITS.brightness.min} max={PHOTO_LIMITS.brightness.max} value={brightness} onChange={(event) => setBrightness(Number(event.target.value))} /></label>
+              <label className="importer-curseur">Saturation : {saturation} %<input type="range" min={PHOTO_LIMITS.saturation.min} max={PHOTO_LIMITS.saturation.max} value={saturation} onChange={(event) => setSaturation(Number(event.target.value))} /></label>
+              <label className="importer-case"><input type="checkbox" checked={dither} onChange={(event) => setDither(event.target.checked)} /> Tramer les dégradés</label>
+            </div>
+          </details>
         </div>
       )}
       {failure && <p className="importer-erreur" role="alert">{failure}</p>}
       {source && work && result && !("error" in result) && (
         <div className="importer-photo-resultat">
           <div className="importer-photo-duo">
-            <figure className="importer-photo-source"><img src={source.url} alt={`L'image d'origine, ${source.name}`} /><figcaption>Photo</figcaption></figure>
+            <figure className="importer-photo-source"><canvas ref={sourceRef} role="img" aria-label={`La photo préparée, ${source.name}`} /><figcaption>Photo · réglages appliqués</figcaption></figure>
             <figure className="importer-photo-grille"><canvas ref={previewRef} role="img" aria-label={`La grille obtenue, ${work.width} par ${work.height} points, ${work.palette.length} fils`} /><figcaption>Grille · {work.width} × {work.height} points · {work.stitches.length.toLocaleString("fr-FR")} croix · {String(work.motifWidthCm).replace(".", ",")} × {String(work.motifHeightCm).replace(".", ",")} cm sur aïda 14</figcaption></figure>
           </div>
           <p className="importer-photo-bilan" role="status">
             {result.threadsBeforeReduction} fil{result.threadsBeforeReduction > 1 ? "s" : ""} reconnu{result.threadsBeforeReduction > 1 ? "s" : ""} dans la photo, ramené{result.threadsBeforeReduction > 1 ? "s" : ""} à {work.palette.length} ·
             {result.confettiRemoved > 0 ? ` ${result.confettiRemoved.toLocaleString("fr-FR")} confetti${result.confettiRemoved > 1 ? "s" : ""} nettoyé${result.confettiRemoved > 1 ? "s" : ""}` : " aucun confetti"} ·
-            {result.blank > 0 ? ` ${result.blank.toLocaleString("fr-FR")} case${result.blank > 1 ? "s" : ""} laissée${result.blank > 1 ? "s" : ""} nue${result.blank > 1 ? "s" : ""}` : " aucune case nue"}.
+            {result.blank > 0 ? ` ${result.blank.toLocaleString("fr-FR")} case${result.blank > 1 ? "s" : ""} laissée${result.blank > 1 ? "s" : ""} nue${result.blank > 1 ? "s" : ""}` : " aucune case nue"}
+            {result.bgPixels > 0 ? ` · ${result.bgPixels.toLocaleString("fr-FR")} px de fond retiré${result.bgPixels > 1 ? "s" : ""}` : ""}.
           </p>
           <div className="importer-photo-tete">
             <h3>Fils DMC et couleurs d'écran</h3>
